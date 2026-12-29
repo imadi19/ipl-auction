@@ -1,0 +1,99 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IPL Auction Room</title>
+<style>
+:root{--bg:#14204a;--panel:#1d2c63;--line:#37498c;--text:#f4f6ff;--gold:#ffd23f;--pink:#ff5c8a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,sans-serif;padding:12px}
+h1{font:italic 800 34px/1 system-ui;margin:8px 0}
+button,input,select{font:inherit;padding:10px 14px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
+.go{background:var(--gold);color:#14204a;border:0;font-weight:800}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+section{background:var(--panel);border-radius:10px;padding:12px}
+#price{font:800 56px/1.1 system-ui;color:var(--gold);font-variant-numeric:tabular-nums}
+#clock{font-size:28px;color:var(--pink);font-weight:800}
+#log{height:240px;overflow:auto;overflow-wrap:anywhere}#msg{flex:1;min-width:0}
+.hide{display:none}
+</style>
+<div id="lobby"><h1>IPL Auction Room</h1>
+<div class="row"><input id="name" placeholder="Your name" maxlength="20"></div>
+<div class="row"><button class="go" id="create">Create room</button></div>
+<div class="row"><input id="code" placeholder="Room code"><button id="join">Join room</button></div></div>
+<div id="game" class="hide">
+<div class="row"><b id="room"></b><button id="copy">Copy invite link</button><button id="mic">Join voice</button><button id="mute" class="hide">Mute</button></div>
+<div id="teams" class="row"></div>
+<section id="setup" class="hide"><label>Number of teams <select id="count"><option>2<option>3<option>4<option>5<option>6<option>7<option>8<option>9<option>10</select></label>
+<div>Tap a team to remove it or add it back.</div><div id="toggles" class="row"></div></section>
+<div class="row hide" id="timerRow"><label>Bid timer <select id="secs"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option></select></label></div>
+<div class="grid">
+<section><div id="player"></div><div id="price"></div><div id="leader"></div><div id="clock"></div>
+<div class="row"><button class="go" id="bid">Bid</button></div>
+<div class="row" id="host"><button id="start">Start auction</button><button id="pause">Pause</button><button id="skip">Sell / skip now</button></div></section>
+<section><div id="log"></div><div class="row"><input id="msg" placeholder="Message everyone" maxlength="300"><button id="send">Send</button></div></section>
+<section id="squads"></section></div></div>
+<div id="audio"></div>
+<script>
+const $=i=>document.getElementById(i);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const cr=l=>'₹'+(l/100).toFixed(2)+' Cr';
+let me,S,pub,end=0,stream,peers={},queue=Promise.resolve();
+const api=async b=>{const r=await(await fetch('/api',{method:'POST',body:JSON.stringify({...me,...b})})).json();if(r.error)alert(r.error);return r};
+const invite=new URLSearchParams(location.search).get('room');
+if(invite)$('code').value=invite;
+async function enter(type){const name=$('name').value.trim();if(!name)return alert('Enter your name');
+ const r=await api({type,name,code:$('code').value.trim()});if(r.pid){me={code:r.code,pid:r.pid};sessionStorage.setItem('ipl',JSON.stringify(me));open_()}}
+function open_(){$('lobby').className='hide';$('game').className='';history.replaceState(0,'','?room='+me.code);
+ const es=new EventSource(`/events?code=${me.code}&pid=${me.pid}`);
+ es.onmessage=e=>{const d=JSON.parse(e.data);
+  if(d.t==='hello'){pub=d.pub;$('log').innerHTML='';d.log.forEach(chat);if(stream)api({type:'voice',on:true})}
+  if(d.t==='chat')chat(d);
+  if(d.t==='state'){S=d;end=Date.now()+d.left;render()}
+  if(d.t==='signal')queue=queue.then(()=>signal(d)).catch(console.warn)};
+ es.onerror=()=>{if(es.readyState===2){sessionStorage.clear();alert('Room ended. Create or join again.');location.href='/'}}}
+function chat(m){$('log').insertAdjacentHTML('beforeend',`<div><b>${esc(m.name)}:</b> ${esc(m.text)}</div>`);$('log').scrollTop=1e9}
+function render(){const u=S.users.find(x=>x.pub===pub),p=S.lot,lead=S.users.find(x=>x.pub===S.leader);
+ $('room').textContent='Room '+S.code;
+ $('teams').innerHTML=S.teams.map(t=>{const o=S.users.find(x=>x.team===t);return`<button data-t="${t}" ${o||u.team?'disabled':''} class="${u.team===t?'go':''}">${t}${o?' · '+esc(o.name):''}</button>`}).join('');
+ $('setup').className=u.host&&!S.started?'':'hide';$('count').value=S.teams.length;
+ $('toggles').innerHTML=S.allTeams.map(t=>`<button data-t="${t}">${S.teams.includes(t)?'✕ Remove':'+ Add'} ${t}</button>`).join('');
+ $('player').innerHTML=S.done?'<h1>Auction complete</h1>':!S.started?'<h1>Waiting to start</h1>Pick your team.':`Player ${S.n} of ${S.total}<h1>${esc(p.name)}</h1>${p.role}${p.os?', overseas':''}. Base ${cr(p.base)}`;
+ const live=S.started&&!S.done;
+ $('price').textContent=live?cr(S.bid||p.base):'';
+ $('leader').textContent=live?(lead?`${lead.team} (${lead.name}) leads`:'No bids yet'):'';
+ $('bid').textContent=live?'Bid '+cr(S.next):'Bid';
+ $('bid').disabled=!live||S.paused||!u.team||S.leader===pub||S.next>u.purse;
+ $('host').className=u.host?'row':'hide';$('timerRow').className=u.host&&!S.done?'row':'row hide';$('secs').value=S.secs;$('start').disabled=S.started;$('pause').textContent=S.paused?'Resume':'Pause';
+ $('squads').innerHTML=S.users.map(x=>{const sq=S.sold.filter(s=>x.team&&s.team===x.team);return`<details ${x.pub===pub?'open':''}><summary>${x.voice?'🎙 ':''}<b>${x.team||'No team'}</b> ${esc(x.name)}${x.online?'':' (offline)'}: ${cr(x.purse)}, ${sq.length} players</summary>${sq.map(s=>`<div>${esc(s.name)} ${cr(s.price)}</div>`).join('')}</details>`}).join('');
+ Object.keys(peers).forEach(k=>{if(!S.users.some(x=>x.pub===k&&x.voice))drop(k)})}
+setInterval(()=>{if(S)$('clock').textContent=S.paused?'Paused':S.started&&!S.done?Math.ceil(Math.max(0,end-Date.now())/1000)+'s':''},200);
+function peer(k){if(peers[k])return peers[k];
+ const c=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});c.wait=[];
+ c.audio=document.createElement('audio');c.audio.autoplay=true;$('audio').append(c.audio);
+ stream.getTracks().forEach(t=>c.addTrack(t,stream));
+ c.ontrack=e=>{c.audio.srcObject=e.streams[0];c.audio.play().catch(()=>{})};
+ c.onicecandidate=e=>e.candidate&&api({type:'signal',to:k,data:{ice:e.candidate}});
+ return peers[k]=c}
+function drop(k){peers[k].close();peers[k].audio.remove();delete peers[k]}
+async function signal({from,data}){if(!stream)return;
+ if(data.sdp){if(data.sdp.type==='offer'&&peers[from])drop(from);const c=peer(from);await c.setRemoteDescription(data.sdp);
+  for(const i of c.wait.splice(0))await c.addIceCandidate(i);
+  if(data.sdp.type==='offer'){await c.setLocalDescription(await c.createAnswer());api({type:'signal',to:from,data:{sdp:c.localDescription}})}}
+ else{const c=peer(from);if(c.remoteDescription)await c.addIceCandidate(data.ice);else c.wait.push(data.ice)}}
+$('mic').onclick=async()=>{
+ if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;Object.keys(peers).forEach(drop);$('mic').textContent='Join voice';$('mute').className='hide';return api({type:'voice',on:false})}
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}catch{return alert('Allow microphone access. Voice needs an https link.')}
+ $('mic').textContent='Leave voice';$('mute').className='';$('mute').textContent='Mute';
+ const others=S.users.filter(x=>x.voice&&x.pub!==pub);await api({type:'voice',on:true});
+ for(const x of others){const c=peer(x.pub);await c.setLocalDescription(await c.createOffer());api({type:'signal',to:x.pub,data:{sdp:c.localDescription}})}};
+$('mute').onclick=()=>{const t=stream.getAudioTracks()[0];t.enabled=!t.enabled;$('mute').textContent=t.enabled?'Mute':'Unmute'};
+$('create').onclick=()=>enter('create');$('join').onclick=()=>enter('join');
+$('teams').onclick=e=>{const b=e.target.closest('button');if(b)api({type:'team',team:b.dataset.t})};
+$('count').onchange=async e=>{const r=await api({type:'count',n:+e.target.value});if(r.error)render()};
+$('toggles').onclick=e=>{const b=e.target.closest('button');if(b)api({type:'toggle',team:b.dataset.t})};
+$('secs').onchange=e=>api({type:'timer',secs:+e.target.value});
+$('bid').onclick=()=>api({type:'bid',amount:S.next});
+for(const t of['start','pause','skip'])$(t).onclick=()=>api({type:t});
+const talk=()=>{if($('msg').value.trim()){api({type:'chat',text:$('msg').value});$('msg').value=''}};
+$('send').onclick=talk;$('msg').onkeydown=e=>e.key==='Enter'&&talk();
+$('copy').onclick=()=>{const l=location.origin+'/?room='+me.code;navigator.clipboard.writeText(l).then(()=>$('copy').textContent='Link copied',()=>prompt('Copy this link',l))};
+try{const s=JSON.parse(sessionStorage.getItem('ipl'));if(s&&(!invite||invite===s.code)){me=s;open_()}}catch{}
+</script>
